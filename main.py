@@ -21,8 +21,6 @@ from kivy.uix.button import Button
 from kivy.uix.textinput import TextInput
 
 Window.clearcolor = (1, 1, 1, 1)
-
-# Replace with your live Render/cloud URL when deploying to Android
 API_BASE = os.environ.get("API_BASE", "http://127.0.0.1:5000")
 
 
@@ -32,8 +30,10 @@ class SmartCanteenApp(App):
         self.student_id = ""
         self.cart = {}
         self.data = {
-            "crowd": 12,
+            "crowd": 5,
+            "active_orders": 0,
             "avg_service_time": 2,
+            "wait_minutes": 10,
             "menu": {
                 "Veg Sandwich": 40,
                 "Samosa": 15,
@@ -99,7 +99,6 @@ class SmartCanteenApp(App):
         card.add_widget(self.make_button(button_text, action))
         return card
 
-    # --- LIVE BACKEND SYNC ---
     def sync_from_server(self, on_done=None):
         def on_success(req, result):
             if isinstance(result, dict):
@@ -118,7 +117,6 @@ class SmartCanteenApp(App):
             on_failure=on_error
         )
 
-    # --- SCREENS ---
     def show_login(self, *args):
         self.clear_screen()
         self.root_layout.add_widget(Label(
@@ -169,7 +167,7 @@ class SmartCanteenApp(App):
         ))
 
         crowd = self.data["crowd"]
-        wait = crowd * self.data["avg_service_time"]
+        wait = self.data.get("wait_minutes", crowd * self.data["avg_service_time"])
         if crowd < 10:
             status = "LOW CROWD"
         elif crowd < 25:
@@ -179,16 +177,15 @@ class SmartCanteenApp(App):
 
         self.root_layout.add_widget(Label(
             text=(
-                f"LIVE CANTEEN STATUS\n"
-                f"People Waiting: {crowd}\n"
-                f"Estimated Waiting Time: {wait} minutes\n"
-                f"Status: {status}"
+                f"AUTO LIVE CANTEEN STATUS\n"
+                f"People Waiting: {crowd} ({self.data.get('active_orders', 0)} active app orders)\n"
+                f"Estimated Wait Time: {wait} mins | {status}"
             ),
             halign="center",
-            font_size="15sp",
+            font_size="14sp",
             color=(0.08, 0.30, 0.20, 1),
             size_hint_y=None,
-            height=dp(105)
+            height=dp(95)
         ))
 
         self.root_layout.add_widget(
@@ -198,7 +195,7 @@ class SmartCanteenApp(App):
             self.student_card("My Cart", f"{sum(self.cart.values())} items in cart", self.show_cart, "VIEW CART")
         )
         self.root_layout.add_widget(
-            self.student_card("My Orders", "Track your food order", self.show_my_orders, "TRACK ORDER")
+            self.student_card("My Orders & Tokens", "View 4-digit pickup PIN & status", self.show_my_orders, "TRACK ORDER")
         )
         self.root_layout.add_widget(
             self.make_button(
@@ -294,7 +291,7 @@ class SmartCanteenApp(App):
                 size_hint_y=None,
                 height=dp(45)
             ))
-            self.root_layout.add_widget(self.make_button("Place Order", self.place_order))
+            self.root_layout.add_widget(self.make_button("Place Order & Get Token", self.place_order))
 
         self.root_layout.add_widget(self.make_button("Back to Menu", self.show_menu))
         self.root_layout.add_widget(self.make_button("Back Home", self.show_dashboard))
@@ -306,4 +303,3 @@ class SmartCanteenApp(App):
 
     def place_order(self, *args):
         payload = json.dumps({"student_id": self.student_id, "cart": self.cart})
-        headers = {"Content-type": "application/json"}
