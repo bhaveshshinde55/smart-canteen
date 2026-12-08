@@ -1,4 +1,5 @@
 import os
+import random
 import sqlite3
 from functools import wraps
 from datetime import datetime
@@ -34,10 +35,11 @@ def init_db():
     CREATE TABLE IF NOT EXISTS orders (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         student_id TEXT NOT NULL,
+        token TEXT NOT NULL,
         items TEXT NOT NULL,
         total REAL NOT NULL,
         status TEXT DEFAULT 'Pending',
-        payment_status TEXT DEFAULT 'Demo unpaid',
+        payment_status TEXT DEFAULT 'Demo paid',
         created_at TEXT NOT NULL
     );
 
@@ -47,7 +49,8 @@ def init_db():
     );
     """)
 
-    db.execute("INSERT OR IGNORE INTO settings VALUES ('crowd', '12')")
+    # walkin_crowd tracks extra offline walk-ins; active app orders are added automatically
+    db.execute("INSERT OR IGNORE INTO settings VALUES ('walkin_crowd', '5')")
     db.execute("INSERT OR IGNORE INTO settings VALUES ('service_time', '2')")
 
     if db.execute("SELECT COUNT(*) FROM menu").fetchone()[0] == 0:
@@ -63,6 +66,24 @@ def init_db():
 
     db.commit()
     db.close()
+
+
+def get_live_crowd_stats(db):
+    active_orders = db.execute(
+        "SELECT COUNT(*) FROM orders WHERE status IN ('Pending', 'Accepted', 'Preparing')"
+    ).fetchone()[0]
+    settings = dict(db.execute("SELECT key, value FROM settings").fetchall())
+    walkin = int(settings.get("walkin_crowd", 5))
+    service_time = int(settings.get("service_time", 2))
+    total_crowd = active_orders + walkin
+    wait_minutes = total_crowd * service_time
+    return {
+        "active_orders": active_orders,
+        "walkin_crowd": walkin,
+        "total_crowd": total_crowd,
+        "service_time": service_time,
+        "wait_minutes": wait_minutes
+    }
 
 
 def owner_required(func):
@@ -106,10 +127,11 @@ DASHBOARD = """
 <style>
 body{font-family:Arial;background:#f1f5f1;margin:0;color:#183b2b}
 header{background:#17633e;color:white;padding:20px}
-main{padding:16px;max-width:1000px;margin:auto}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px}
+main{padding:16px;max-width:1050px;margin:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .card{background:white;border-radius:12px;padding:16px;margin:10px 0}
 .stat{font-size:25px;font-weight:bold;color:#17633e}
+.token{background:#dff2e6;color:#17633e;padding:4px 8px;border-radius:6px;font-weight:bold;font-family:monospace}
 button{background:#17633e;color:white;border:0;padding:10px 13px;
 border-radius:7px;margin:4px;cursor:pointer}
 input,select{padding:10px;margin:5px;border:1px solid #ccc;border-radius:6px}
@@ -120,37 +142,38 @@ a{color:white}
 </style>
 <header>
 <h2>SMART CANTEEN 360 — OWNER</h2>
-<span>Nutan College Canteen</span>
+<span>Nutan College Canteen (Auto-Queue & Token System)</span>
 <a style="float:right" href="/logout">Logout</a>
 </header>
 <main>
 <h2>Owner Dashboard</h2>
 <div class="grid">
-<div class="card">Total Orders<div class="stat">{{ total_orders }}</div></div>
-<div class="card">Today's Orders<div class="stat">{{ today_orders }}</div></div>
+<div class="card">Active App Queue<div class="stat">{{ stats.active_orders }}</div></div>
+<div class="card">Total People Waiting<div class="stat">{{ stats.total_crowd }}</div></div>
+<div class="card">Est. Wait Time<div class="stat">{{ stats.wait_minutes }}m</div></div>
 <div class="card">Today's Sales<div class="stat">₹{{ sales }}</div></div>
-<div class="card">People Waiting<div class="stat">{{ crowd }}</div></div>
 </div>
 
 <div class="card">
-<h3>Live Canteen Controls</h3>
+<h3>Smart Queue & Crowd Settings</h3>
+<p class="small">Total People Waiting = <b>{{ stats.active_orders }}</b> active app orders + <b>{{ stats.walkin_crowd }}</b> offline walk-ins</p>
 <form method="post" action="/owner/crowd">
-<label>People waiting</label><br>
-<input type="number" min="0" name="crowd" value="{{ crowd }}" required><br>
+<label>Offline walk-in crowd buffer</label><br>
+<input type="number" min="0" name="walkin_crowd" value="{{ stats.walkin_crowd }}" required><br>
 <label>Average service time (minutes/person)</label><br>
-<input type="number" min="1" name="service_time" value="{{ service_time }}" required><br>
-<button>Update Crowd</button>
+<input type="number" min="1" name="service_time" value="{{ stats.service_time }}" required><br>
+<button>Update Settings</button>
 </form>
-<p>Estimated waiting time: <b>{{ wait }} minutes</b></p>
 </div>
 
-<div class="card">
-<h3>Recent Orders</h3>
+<div class="card" style="overflow-x:auto">
+<h3>Incoming Orders & Pickup Tokens</h3>
 <table>
-<tr><th>Order</th><th>Student</th><th>Items</th><th>Total</th><th>Status</th><th>Action</th></tr>
+<tr><th>Order</th><th>Pickup Token</th><th>Student</th><th>Items</th><th>Total</th><th>Status</th><th>Action</th></tr>
 {% for o in orders %}
 <tr>
 <td>#{{ o.id }}</td>
+<td><span class="token">{{ o.token }}</span></td>
 <td>{{ o.student_id }}</td>
 <td>{{ o.items }}</td>
 <td>₹{{ "%.2f"|format(o.total) }}</td>
@@ -170,7 +193,7 @@ a{color:white}
 </table>
 </div>
 
-<div class="card">
+<div class="card" style="overflow-x:auto">
 <h3>Food Menu Management</h3>
 <form method="post" action="/owner/menu/add">
 <input name="name" placeholder="Food name" required>
@@ -197,13 +220,9 @@ onclick="return confirm('Delete this food item?')">Delete</button>
 {% endfor %}
 </table>
 </div>
-<p class="small">Demo dashboard. Payment figures should only be treated as real sales
-after verified payment integration.</p>
 </main>
 """
 
-
-# --- OWNER WEB ROUTES ---
 
 @app.route("/", methods=["GET", "POST"])
 def login():
@@ -228,43 +247,32 @@ def logout():
 @owner_required
 def dashboard():
     db = connect()
-    total_orders = db.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
     today = datetime.now().strftime("%Y-%m-%d")
-    today_orders = db.execute(
-        "SELECT COUNT(*) FROM orders WHERE substr(created_at,1,10)=?", (today,)
-    ).fetchone()[0]
     sales = db.execute(
         """SELECT COALESCE(SUM(total),0) FROM orders
         WHERE substr(created_at,1,10)=? AND status!='Cancelled'""", (today,)
     ).fetchone()[0]
     orders = db.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 50").fetchall()
     menu = db.execute("SELECT * FROM menu ORDER BY name").fetchall()
-    settings = dict(db.execute("SELECT key,value FROM settings").fetchall())
+    stats = get_live_crowd_stats(db)
     db.close()
-
-    crowd = int(settings["crowd"])
-    service_time = int(settings["service_time"])
 
     return render_template_string(
         DASHBOARD,
-        total_orders=total_orders,
-        today_orders=today_orders,
         sales=sales,
         orders=orders,
         menu=menu,
-        crowd=crowd,
-        service_time=service_time,
-        wait=crowd * service_time
+        stats=stats
     )
 
 
 @app.route("/owner/crowd", methods=["POST"])
 @owner_required
 def update_crowd():
-    crowd = max(0, min(int(request.form["crowd"]), 10000))
+    walkin = max(0, min(int(request.form["walkin_crowd"]), 10000))
     service_time = max(1, min(int(request.form["service_time"]), 120))
     db = connect()
-    db.execute("UPDATE settings SET value=? WHERE key='crowd'", (str(crowd),))
+    db.execute("UPDATE settings SET value=? WHERE key='walkin_crowd'", (str(walkin),))
     db.execute("UPDATE settings SET value=? WHERE key='service_time'", (str(service_time),))
     db.commit()
     db.close()
@@ -297,22 +305,3 @@ def add_menu():
 
 @app.route("/owner/menu/<int:item_id>", methods=["POST"])
 @owner_required
-def manage_menu(item_id):
-    action = request.form.get("action")
-    db = connect()
-    if action == "toggle":
-        db.execute("UPDATE menu SET available = 1 - available WHERE id=?", (item_id,))
-    elif action == "delete":
-        db.execute("DELETE FROM menu WHERE id=?", (item_id,))
-    db.commit()
-    db.close()
-    return redirect(url_for("dashboard"))
-
-
-# --- STUDENT KIVY APP API ENDPOINTS ---
-
-@app.route("/api/status", methods=["GET"])
-def api_status():
-    db = connect()
-    settings = dict(db.execute("SELECT key, value FROM settings").fetchall())
-    rows = db.execute("SELECT name, price FROM menu WHERE available=1 ORDER BY name").fetchall()
